@@ -16,7 +16,7 @@ winresource = "0.1"
 [dependencies]
 base64 = "0.22"
 chrono = "0.4"
-gpui = "0.2.2"
+gpui = { version = "0.2.2", default-features = false }
 image = { version = "0.25", features = ["png", "jpeg", "gif", "webp"] }
 keyvalues-parser = "0.2"
 raw-window-handle = "0.6"
