@@ -5,6 +5,7 @@ use std::process::Command;
 use serde::{Deserialize, Serialize};
 
 use crate::error::LauncherError;
+use crate::launch;
 use crate::steam::{self, Game};
 use crate::theme;
 
@@ -135,7 +136,8 @@ pub async fn download_and_launch_version(
         LauncherError::Validation(format!("{} was not found in your Steam libraries.", game.label()))
     })?;
     let install_dir = version_install_dir(&tag)?;
-    let mut injector = prepare_injector(&install_dir, game, game_dir)?;
+    let injector = prepare_injector(&install_dir, game, game_dir)?;
+    launch::check_server_ports()?;
 
     let client = github_client()?;
     let release = client
@@ -149,9 +151,6 @@ pub async fn download_and_launch_version(
     tokio::fs::create_dir_all(&install_dir)
         .await
         .map_err(|error| LauncherError::Io(format!("failed to create {}: {error}", install_dir.display())))?;
-
-    #[cfg(windows)]
-    let _ = kill_background_processes();
 
     // Remove leftover .old backups from previous locked-file swaps.
     if let Ok(mut entries) = tokio::fs::read_dir(&install_dir).await {
@@ -181,20 +180,21 @@ pub async fn download_and_launch_version(
     download_asset(&client, &release, "neverlose-server.exe", &install_dir, &checksums).await?;
     download_asset(&client, &release, "injector.exe", &install_dir, &checksums).await?;
 
-    let cloud_dir = game_dir.join("nl_cloud");
+    let cloud_dir = match std::env::var_os("NL_CLOUD_PATH") {
+        Some(path) => std::path::absolute(path)?,
+        None => game_dir.join("nl_cloud"),
+    };
     tokio::fs::create_dir_all(&cloud_dir)
         .await
         .map_err(|error| LauncherError::Io(format!("failed to create {}: {error}", cloud_dir.display())))?;
 
-    spawn_server_hidden(
+    let server = server_command(
         &install_dir.join("neverlose-server.exe"),
         &install_dir,
         &cloud_dir,
         config_id,
-    )?;
-    injector.spawn().map_err(injector_launch_error)?;
-
-    Ok(())
+    );
+    launch::start(server, injector, &install_dir).await
 }
 
 fn parse_checksums(text: &str) -> HashMap<String, String> {
@@ -303,24 +303,6 @@ async fn download_asset(
     Ok(())
 }
 
-pub fn kill_background_processes() -> Result<(), LauncherError> {
-    #[cfg(windows)]
-    {
-        Command::new("taskkill")
-            .args(["/im", "injector.exe", "/f"])
-            .spawn()
-            .map(|_| ())
-            .map_err(|error| LauncherError::System(format!("failed to kill injector: {error}")))?;
-
-        Command::new("taskkill")
-            .args(["/im", "neverlose-server.exe", "/f"])
-            .spawn()
-            .map(|_| ())
-            .map_err(|error| LauncherError::System(format!("failed to kill neverlose server: {error}")))?;
-    }
-    Ok(())
-}
-
 fn prepare_injector(
     working_dir: &Path,
     game: Game,
@@ -348,29 +330,18 @@ fn prepare_injector(
     Ok(command)
 }
 
-fn injector_launch_error(error: std::io::Error) -> LauncherError {
-    #[cfg(windows)]
-    if error.raw_os_error()
-        == Some(windows_sys::Win32::Foundation::ERROR_ELEVATION_REQUIRED as i32)
-    {
-        return LauncherError::System(
-            "This injector build requires administrator rights. Select a release that runs without them."
-                .to_string(),
-        );
-    }
-
-    LauncherError::System(format!("failed to launch injector: {error}"))
-}
-
-fn spawn_server_hidden(
+fn server_command(
     exe: &Path,
     working_dir: &Path,
     cloud_dir: &Path,
     config_id: Option<i32>,
-) -> Result<(), LauncherError> {
+) -> Command {
     let mut command = Command::new(exe);
     command.current_dir(working_dir);
     command.env("NL_CLOUD_PATH", cloud_dir);
+    if std::env::var_os("NL_IDLE_TIMEOUT_SECS").is_none() {
+        command.env("NL_IDLE_TIMEOUT_SECS", "120");
+    }
     if let Some(config_id) = config_id {
         command.args(["--boot-config", &config_id.to_string()]);
     }
@@ -379,8 +350,5 @@ fn spawn_server_hidden(
     command.creation_flags(CREATE_NO_WINDOW);
 
     command
-        .spawn()
-        .map(|_| ())
-        .map_err(|error| LauncherError::System(format!("failed to launch {}: {error}", exe.display())))
 }
 

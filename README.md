@@ -49,6 +49,9 @@ The executable is written to `target\release\neverlose-launcher.exe`.
 - The launcher does not request administrator rights. Choose a release whose
   injector also runs without elevation.
 - The game cards detect their respective Steam installs, including secondary libraries.
+- Launcher-started servers allow two minutes for the first connection by default.
+  An explicit `NL_IDLE_TIMEOUT_SECS` setting takes precedence.
+- Once server startup begins, diagnostics go to `%APPDATA%\neverlose\bin\<tag>\launcher-startup.log` when the cache is writable.
 - The launcher reads the active style, profile and configs from `nl_cloud`,
   exactly as the previous client did.
 - The Windows icon and version metadata are embedded by `build.rs`.

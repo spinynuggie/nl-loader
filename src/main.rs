@@ -4,6 +4,7 @@ mod app;
 mod avatar;
 mod downloader;
 mod error;
+mod launch;
 mod steam;
 mod theme;
 mod ui;

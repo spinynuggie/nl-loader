@@ -2,6 +2,8 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum LauncherError {
+    #[error("{0}")]
+    Launch(String),
     #[error("API client error: {0}")]
     Reqwest(String),
     #[error("I/O error: {0}")]

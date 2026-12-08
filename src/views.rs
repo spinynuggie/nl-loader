@@ -951,7 +951,7 @@ impl LauncherApp {
                     .font_weight(FontWeight(700.0))
                     .text_color(red)
                     .mb(px(6.))
-                    .child("LAUNCH FAILED"),
+                    .child("LAUNCH STATUS"),
             )
             .child(
                 div()
@@ -1210,7 +1210,7 @@ impl LauncherApp {
                     .line_height(px(20.))
                     .text_color(theme.text)
                     .whitespace_nowrap()
-                    .child("The game will be launched automatically"),
+                    .child("Waiting for the local client connection"),
             )
             .child(
                 div()

@@ -814,14 +814,12 @@ impl LauncherApp {
                         this.launch_error = error.to_string();
                         this.progress = 0.0;
                         this.view = View::Details;
-                        let _ = downloader::kill_background_processes();
                     }
                     Err(error) => {
                         this.launch_pending = false;
                         this.launch_error = error.to_string();
                         this.progress = 0.0;
                         this.view = View::Details;
-                        let _ = downloader::kill_background_processes();
                     }
                 }
                 cx.notify();
@@ -830,7 +828,12 @@ impl LauncherApp {
 
             if success {
                 Timer::after(Duration::from_millis(1000)).await;
-                cx.update(|cx| cx.quit()).ok();
+                this.update(cx, |this, cx| {
+                    if this.launch_generation == generation && this.view == View::Launching {
+                        cx.quit();
+                    }
+                })
+                .ok();
             }
         })
         .detach();
