@@ -9,7 +9,8 @@ use gpui::{
     Transformation, Window,
 };
 
-use crate::app::{Branch, Game, LauncherApp, View};
+use crate::app::{Branch, LauncherApp, View};
+use crate::steam::Game;
 use crate::theme::{mix, Palette};
 use crate::ui::{
     icon, no_drag_div, parse_changelog_line, plain, ChangelogSegment, API_DOCS_URL, DISCORD_URL,
@@ -307,13 +308,13 @@ impl LauncherApp {
             )
             .child(self.render_subscription_card(
                 Game::Cs2Legacy,
-                self.installed.cs2_legacy_branch,
+                self.installed.path(Game::Cs2Legacy).is_some(),
                 theme,
                 cx,
             ))
             .child(self.render_subscription_card(
                 Game::CsgoStandalone,
-                self.installed.csgo_standalone,
+                self.installed.path(Game::CsgoStandalone).is_some(),
                 theme,
                 cx,
             ))

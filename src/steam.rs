@@ -4,21 +4,76 @@ use std::path::{Path, PathBuf};
 #[cfg(windows)]
 use winreg::RegKey;
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Game {
+    Cs2Legacy,
+    CsgoStandalone,
+}
+
+impl Game {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Cs2Legacy => "CS:GO (cs2-csgo_legacy)",
+            Self::CsgoStandalone => "CS:GO Standalone",
+        }
+    }
+
+    fn install_folders(self) -> &'static [&'static str] {
+        match self {
+            Self::Cs2Legacy => &[
+                "Counter-Strike Global Offensive 730",
+                "Counter-Strike Global Offensive",
+            ],
+            Self::CsgoStandalone => &["csgo legacy"],
+        }
+    }
+}
+
+#[derive(Debug, Default)]
 pub struct InstalledGames {
-    pub cs2_legacy_branch: bool,
-    pub csgo_standalone: bool,
+    cs2_legacy_branch: Option<PathBuf>,
+    csgo_standalone: Option<PathBuf>,
+}
+
+impl InstalledGames {
+    pub fn path(&self, game: Game) -> Option<&Path> {
+        match game {
+            Game::Cs2Legacy => self.cs2_legacy_branch.as_deref(),
+            Game::CsgoStandalone => self.csgo_standalone.as_deref(),
+        }
+    }
 }
 
 pub fn detect_installed_games() -> InstalledGames {
+    get_steam_install_path()
+        .as_deref()
+        .map(scan_steam_libraries)
+        .unwrap_or_default()
+}
+
+fn scan_steam_libraries(steam_path: &Path) -> InstalledGames {
+    let steamapps = steam_path.join("steamapps");
+    let libraries = fs::read_to_string(steamapps.join("libraryfolders.vdf"))
+        .ok()
+        .and_then(|content| extract_library_paths(&content))
+        .unwrap_or_default();
+    let common_dirs: Vec<_> = std::iter::once(steamapps.join("common"))
+        .chain(
+            libraries
+                .into_iter()
+                .filter(|path| path.is_absolute() && path != steam_path)
+                .map(|path| path.join("steamapps").join("common")),
+        )
+        .collect();
+
     InstalledGames {
-        cs2_legacy_branch: find_game_install_path("Counter-Strike Global Offensive").is_some(),
-        csgo_standalone: find_game_install_path("csgo legacy").is_some(),
+        cs2_legacy_branch: find_game_install_path(Game::Cs2Legacy, &common_dirs),
+        csgo_standalone: find_game_install_path(Game::CsgoStandalone, &common_dirs),
     }
 }
 
 #[cfg(windows)]
-pub fn get_steam_install_path() -> Option<PathBuf> {
+fn get_steam_install_path() -> Option<PathBuf> {
     let hkcu = RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
     if let Ok(key) = hkcu.open_subkey("Software\\Valve\\Steam") {
         if let Ok(steam_path) = key.get_value::<String, _>("SteamPath") {
@@ -40,59 +95,17 @@ pub fn get_steam_install_path() -> Option<PathBuf> {
 }
 
 #[cfg(not(windows))]
-pub fn get_steam_install_path() -> Option<PathBuf> {
+fn get_steam_install_path() -> Option<PathBuf> {
     None
 }
 
-pub fn find_game_install_path(game_name: &str) -> Option<PathBuf> {
-    if let Ok(cur) = std::env::current_dir() {
-        let exe_check = cur.join("csgo.exe");
-        if exe_check.exists() {
-            return Some(cur);
-        }
-    }
-
-    let steam_path = get_steam_install_path()?;
-
-    let check_path = |lib: &Path, name: &str| -> Option<PathBuf> {
-        let full_path = lib.join("steamapps").join("common").join(name);
-        let exe_check = full_path.join("csgo.exe");
-        if exe_check.exists() {
-            Some(full_path)
-        } else {
-            None
-        }
-    };
-
-    let check_all_libs = |name: &str| -> Option<PathBuf> {
-        if let Some(path) = check_path(&steam_path, name) {
-            return Some(path);
-        }
-
-        let vdf_path = steam_path.join("steamapps").join("libraryfolders.vdf");
-        if let Ok(content) = fs::read_to_string(&vdf_path) {
-            if let Some(library_paths) = extract_library_paths(&content) {
-                for lib_path in library_paths {
-                    if let Some(path) = check_path(&lib_path, name) {
-                        return Some(path);
-                    }
-                }
-            }
-        }
-        None
-    };
-
-    if let Some(path) = check_all_libs(game_name) {
-        return Some(path);
-    }
-
-    if game_name == "Counter-Strike Global Offensive" {
-        if let Some(path) = check_all_libs("Counter-Strike Global Offensive 730") {
-            return Some(path);
-        }
-    }
-
-    None
+fn find_game_install_path(game: Game, common_dirs: &[PathBuf]) -> Option<PathBuf> {
+    game.install_folders().iter().find_map(|folder| {
+        common_dirs
+            .iter()
+            .map(|common| common.join(folder))
+            .find(|path| path.join("csgo.exe").is_file())
+    })
 }
 
 fn extract_library_paths(content: &str) -> Option<Vec<PathBuf>> {

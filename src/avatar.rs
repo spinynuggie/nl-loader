@@ -4,7 +4,7 @@ use std::{
 };
 
 use gpui::RenderImage;
-use image::{imageops::FilterType, ImageFormat};
+use image::{codecs::png::PngEncoder, imageops::FilterType, ExtendedColorType, ImageEncoder};
 use smallvec::smallvec;
 
 pub fn circular_avatar_png(path: &Path) -> Result<Vec<u8>, String> {
@@ -30,8 +30,13 @@ pub fn circular_avatar_png(path: &Path) -> Result<Vec<u8>, String> {
     }
 
     let mut bytes = Vec::new();
-    image
-        .write_to(&mut std::io::Cursor::new(&mut bytes), ImageFormat::Png)
+    PngEncoder::new(&mut bytes)
+        .write_image(
+            image.as_raw(),
+            image.width(),
+            image.height(),
+            ExtendedColorType::Rgba8,
+        )
         .map_err(|error| format!("Could not prepare profile image: {error}"))?;
     Ok(bytes)
 }

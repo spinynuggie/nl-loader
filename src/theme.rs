@@ -6,7 +6,7 @@ use rmpv::Value;
 use serde::Deserialize;
 
 use crate::error::LauncherError;
-use crate::steam;
+use crate::steam::{self, Game};
 
 const STYLE_ALPHA: &str = "177670";
 const STYLE_BLUE: &str = "177671";
@@ -291,24 +291,18 @@ pub fn nl_cloud_path() -> Result<PathBuf, LauncherError> {
     launcher_cloud_dir()
 }
 
-pub fn launcher_cloud_dir() -> Result<PathBuf, LauncherError> {
-    if let Some(game_dir) = steam::find_game_install_path("Counter-Strike Global Offensive") {
-        let cloud_path = game_dir.join("nl_cloud");
-        if cloud_path.exists() {
-            return Ok(cloud_path);
-        }
-    }
-    if let Some(game_dir) = steam::find_game_install_path("csgo legacy") {
-        let cloud_path = game_dir.join("nl_cloud");
-        if cloud_path.exists() {
-            return Ok(cloud_path);
-        }
-    }
-    if let Some(game_dir) = steam::find_game_install_path("Counter-Strike Global Offensive") {
-        return Ok(game_dir.join("nl_cloud"));
-    }
-    if let Some(game_dir) = steam::find_game_install_path("csgo legacy") {
-        return Ok(game_dir.join("nl_cloud"));
+fn launcher_cloud_dir() -> Result<PathBuf, LauncherError> {
+    let installed = steam::detect_installed_games();
+    let cloud_dirs = [Game::Cs2Legacy, Game::CsgoStandalone]
+        .map(|game| installed.path(game).map(|dir| dir.join("nl_cloud")));
+    if let Some(cloud_dir) = cloud_dirs
+        .iter()
+        .flatten()
+        .find(|dir| dir.is_dir())
+        .cloned()
+        .or_else(|| cloud_dirs.into_iter().flatten().next())
+    {
+        return Ok(cloud_dir);
     }
 
     let appdata = std::env::var("APPDATA")

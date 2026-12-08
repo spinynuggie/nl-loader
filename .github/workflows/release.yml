@@ -34,13 +34,24 @@ jobs:
           $hash = (Get-FileHash dist\NeverloseLauncher.exe -Algorithm SHA256).Hash.ToLower()
           "$hash  NeverloseLauncher.exe" | Out-File -Encoding utf8 dist\SHA256SUMS.txt
 
+      - name: Prepare release notes
+        shell: pwsh
+        run: |
+          $notesPath = "release-notes\$env:GITHUB_REF_NAME.md"
+          $bodyPath = "dist\RELEASE_BODY.md"
+          if (Test-Path -LiteralPath $notesPath -PathType Leaf) {
+            Copy-Item -LiteralPath $notesPath -Destination $bodyPath
+          } else {
+            "Standalone launcher executable built from $env:GITHUB_SHA." | Set-Content -LiteralPath $bodyPath -Encoding utf8
+          }
+
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           name: "Neverlose Launcher ${{ github.ref_name }}"
-          body: "Standalone launcher executable built from ${{ github.sha }}."
+          body_path: dist/RELEASE_BODY.md
           draft: false
           prerelease: ${{ contains(github.ref_name, '-test') || contains(github.ref_name, '-nightly') || contains(github.ref_name, '-alpha') || contains(github.ref_name, '-beta') || contains(github.ref_name, '-rc') }}
           files: |

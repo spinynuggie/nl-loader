@@ -1,9 +1,11 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
 use serde::{Deserialize, Serialize};
+
 use crate::error::LauncherError;
-use crate::steam;
+use crate::steam::{self, Game};
 use crate::theme;
 
 #[cfg(windows)]
@@ -120,11 +122,20 @@ pub fn version_install_dir(tag: &str) -> Result<PathBuf, LauncherError> {
 pub async fn download_and_launch_version(
     tag: String,
     config_id: Option<i32>,
-    appid: i32,
+    game: Game,
 ) -> Result<(), LauncherError> {
     if tag.trim().is_empty() || tag == "Unavailable" {
         return Err(LauncherError::Validation("no release version is selected".to_string()));
     }
+
+    let installed = tokio::task::spawn_blocking(steam::detect_installed_games)
+        .await
+        .map_err(|error| LauncherError::System(format!("failed to check Steam libraries: {error}")))?;
+    let game_dir = installed.path(game).ok_or_else(|| {
+        LauncherError::Validation(format!("{} was not found in your Steam libraries.", game.label()))
+    })?;
+    let install_dir = version_install_dir(&tag)?;
+    let mut injector = prepare_injector(&install_dir, game, game_dir)?;
 
     let client = github_client()?;
     let release = client
@@ -135,7 +146,6 @@ pub async fn download_and_launch_version(
         .json::<GithubRelease>()
         .await?;
 
-    let install_dir = version_install_dir(&tag)?;
     tokio::fs::create_dir_all(&install_dir)
         .await
         .map_err(|error| LauncherError::Io(format!("failed to create {}: {error}", install_dir.display())))?;
@@ -162,14 +172,7 @@ pub async fn download_and_launch_version(
     if let Some(sums_asset) = release.assets.iter().find(|asset| asset.name.eq_ignore_ascii_case("SHA256SUMS.txt")) {
         if let Ok(response) = client.get(&sums_asset.browser_download_url).send().await {
             if let Ok(text) = response.text().await {
-                for line in text.lines() {
-                    let parts: Vec<&str> = line.split_whitespace().collect();
-                    if parts.len() >= 2 {
-                        let hash = parts[0].to_string().to_lowercase();
-                        let filename = parts[1].trim_start_matches('*').to_string();
-                        checksums.insert(filename, hash);
-                    }
-                }
+                checksums = parse_checksums(&text);
             }
         }
     }
@@ -178,19 +181,7 @@ pub async fn download_and_launch_version(
     download_asset(&client, &release, "neverlose-server.exe", &install_dir, &checksums).await?;
     download_asset(&client, &release, "injector.exe", &install_dir, &checksums).await?;
 
-    let game_folder_name = if appid == 730 {
-        "Counter-Strike Global Offensive"
-    } else {
-        "csgo legacy"
-    };
-
-    let game_dir = steam::find_game_install_path(game_folder_name);
-    let cloud_dir = if let Some(ref dir) = game_dir {
-        dir.join("nl_cloud")
-    } else {
-        theme::launcher_cloud_dir()?
-    };
-
+    let cloud_dir = game_dir.join("nl_cloud");
     tokio::fs::create_dir_all(&cloud_dir)
         .await
         .map_err(|error| LauncherError::Io(format!("failed to create {}: {error}", cloud_dir.display())))?;
@@ -201,11 +192,21 @@ pub async fn download_and_launch_version(
         &cloud_dir,
         config_id,
     )?;
-    // Headless injector launches csgo.exe and manages steam_appid.txt.
-    let headless_choice = if appid == 730 { 2 } else { 1 };
-    spawn_injector_headless(&install_dir.join("injector.exe"), &install_dir, headless_choice, game_dir)?;
+    injector.spawn().map_err(injector_launch_error)?;
 
     Ok(())
+}
+
+fn parse_checksums(text: &str) -> HashMap<String, String> {
+    text.trim_start_matches('\u{feff}')
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let hash = fields.next()?;
+            let filename = fields.next()?.trim_start_matches('*');
+            Some((filename.to_owned(), hash.to_owned()))
+        })
+        .collect()
 }
 
 async fn calculate_file_sha256(path: &Path) -> Result<String, LauncherError> {
@@ -320,93 +321,45 @@ pub fn kill_background_processes() -> Result<(), LauncherError> {
     Ok(())
 }
 
-fn spawn_injector_headless(
-    exe: &Path,
+fn prepare_injector(
     working_dir: &Path,
-    choice: i32,
-    game_dir: Option<PathBuf>,
-) -> Result<(), LauncherError> {
-    let mut command = Command::new(exe);
-    command.current_dir(working_dir);
-    command.env("INJECTOR_HEADLESS", choice.to_string());
-    if let Some(ref dir) = game_dir {
-        command.env("INJECTOR_GAME_DIR", dir);
+    game: Game,
+    game_dir: &Path,
+) -> Result<Command, LauncherError> {
+    if working_dir.join("csgo.exe").try_exists()? {
+        return Err(LauncherError::Validation(format!(
+            "Move csgo.exe out of the launcher cache ({}) so it can't override the selected Steam install.",
+            working_dir.display()
+        )));
     }
+
+    let choice = match game {
+        Game::Cs2Legacy => "2",
+        Game::CsgoStandalone => "1",
+    };
+    let mut command = Command::new(working_dir.join("injector.exe"));
+    command.current_dir(working_dir);
+    command.env("INJECTOR_HEADLESS", choice);
+    command.env("INJECTOR_GAME_DIR", game_dir);
 
     #[cfg(windows)]
     command.creation_flags(CREATE_NO_WINDOW);
 
-    match command.spawn() {
-        Ok(_) => Ok(()),
-        #[cfg(windows)]
-        Err(error) if error.raw_os_error() == Some(740) => {
-            spawn_injector_elevated(exe, working_dir, choice, game_dir.as_deref())
-        }
-        Err(error) => Err(LauncherError::System(format!(
-            "failed to launch injector: {error}"
-        ))),
-    }
+    Ok(command)
 }
 
-#[cfg(windows)]
-fn spawn_injector_elevated(
-    exe: &Path,
-    working_dir: &Path,
-    choice: i32,
-    game_dir: Option<&Path>,
-) -> Result<(), LauncherError> {
-    use std::ffi::OsStr;
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::{
-        Foundation::{GetLastError, ERROR_CANCELLED},
-        UI::{
-            Shell::ShellExecuteW,
-            WindowsAndMessaging::SW_HIDE,
-        },
-    };
-
-    fn wide(value: impl AsRef<OsStr>) -> Vec<u16> {
-        value.as_ref().encode_wide().chain(Some(0)).collect()
+fn injector_launch_error(error: std::io::Error) -> LauncherError {
+    #[cfg(windows)]
+    if error.raw_os_error()
+        == Some(windows_sys::Win32::Foundation::ERROR_ELEVATION_REQUIRED as i32)
+    {
+        return LauncherError::System(
+            "This injector build requires administrator rights. Select a release that runs without them."
+                .to_string(),
+        );
     }
 
-    std::env::set_var("INJECTOR_HEADLESS", choice.to_string());
-    if let Some(dir) = game_dir {
-        std::env::set_var("INJECTOR_GAME_DIR", dir);
-    } else {
-        std::env::remove_var("INJECTOR_GAME_DIR");
-    }
-
-    let verb = wide("runas");
-    let file = wide(exe);
-    let dir = wide(working_dir);
-
-    let result = unsafe {
-        ShellExecuteW(
-            std::ptr::null_mut(),
-            verb.as_ptr(),
-            file.as_ptr(),
-            std::ptr::null(),
-            dir.as_ptr(),
-            SW_HIDE,
-        )
-    } as usize;
-    std::env::remove_var("INJECTOR_HEADLESS");
-    std::env::remove_var("INJECTOR_GAME_DIR");
-
-    if result > 32 {
-        return Ok(());
-    }
-
-    let code = unsafe { GetLastError() };
-    if code == ERROR_CANCELLED || result == 5 {
-        Err(LauncherError::System(
-            "Administrator permission was cancelled.".to_string(),
-        ))
-    } else {
-        Err(LauncherError::System(format!(
-            "failed to launch elevated injector (code {result}, os error {code})"
-        )))
-    }
+    LauncherError::System(format!("failed to launch injector: {error}"))
 }
 
 fn spawn_server_hidden(

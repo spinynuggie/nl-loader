@@ -11,7 +11,7 @@ use tokio::runtime::Runtime;
 use crate::{
     avatar,
     downloader::{self, LauncherGitMetadata, LauncherVersion},
-    steam::{self, InstalledGames},
+    steam::{self, Game, InstalledGames},
     theme::{self, ConfigEntry, Palette},
     ui::parse_changelog,
 };
@@ -36,28 +36,6 @@ impl Branch {
         match self {
             Branch::Release => "Release",
             Branch::Nightly => "Nightly",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Game {
-    Cs2Legacy,
-    CsgoStandalone,
-}
-
-impl Game {
-    pub fn label(self) -> &'static str {
-        match self {
-            Game::Cs2Legacy => "CS:GO (cs2-csgo_legacy)",
-            Game::CsgoStandalone => "CS:GO Standalone",
-        }
-    }
-
-    pub fn appid(self) -> i32 {
-        match self {
-            Game::Cs2Legacy => 730,
-            Game::CsgoStandalone => 4_465_480,
         }
     }
 }
@@ -766,7 +744,7 @@ impl LauncherApp {
         let generation = self.launch_generation;
         let version = self.selected_version.clone();
         let config_id = self.selected_config_id;
-        let appid = self.game.appid();
+        let game = self.game;
         cx.notify();
 
         cx.spawn(async move |this, cx| {
@@ -784,7 +762,7 @@ impl LauncherApp {
 
             this.update(cx, |this, cx| {
                 this.view = View::Launching;
-                this.start_launch_progress(version, config_id, appid, cx);
+                this.start_launch_progress(version, config_id, game, cx);
             })
             .ok();
         })
@@ -795,12 +773,12 @@ impl LauncherApp {
         &mut self,
         version: String,
         config_id: Option<i32>,
-        appid: i32,
+        game: Game,
         cx: &mut Context<Self>,
     ) {
         let generation = self.launch_generation;
         let backend = runtime().spawn(async move {
-            downloader::download_and_launch_version(version, config_id, appid).await
+            downloader::download_and_launch_version(version, config_id, game).await
         });
 
         cx.spawn(async move |this, cx| {

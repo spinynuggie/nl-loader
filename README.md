@@ -46,6 +46,9 @@ The executable is written to `target\release\neverlose-launcher.exe`.
 ## Notes
 
 - Fonts are bundled into the executable; no webview or runtime assets are needed.
+- The launcher does not request administrator rights. Choose a release whose
+  injector also runs without elevation.
+- The game cards detect their respective Steam installs, including secondary libraries.
 - The launcher reads the active style, profile and configs from `nl_cloud`,
   exactly as the previous client did.
 - The Windows icon and version metadata are embedded by `build.rs`.
